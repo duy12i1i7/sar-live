@@ -1,0 +1,33 @@
+name: Windows launcher
+on:
+  push:
+    paths: ['Start.cmd', 'compose.yaml', '.github/workflows/launcher.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  launcher:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test Compose mode selection without starting containers
+        shell: pwsh
+        run: |
+          $env:PUBLIC = "C:\Users\Public"
+          docker compose version
+          if ($LASTEXITCODE) { throw "Compose unavailable" }
+          function Test-LauncherMode($line, $expected) {
+            @($line,'SFU_APP_ID=test','SFU_SECRET=dummy','TUNNEL_TOKEN=dummy','VIEW_PASSWORD=sample-password-1234') | Set-Content -Encoding utf8BOM .env
+            $out = .\Start.cmd --check
+            if ($LASTEXITCODE -or "$out" -notmatch $expected) { throw "Mode check failed for $line ($out)" }
+            Write-Host "PASS $line -> $expected"
+          }
+          Test-LauncherMode 'PUBLIC=1' 'ONLINE'
+          Test-LauncherMode 'PUBLIC = "1" # demo' 'ONLINE'
+          Test-LauncherMode 'PUBLIC=0' 'LOCAL'
+          Set-Content .env 'PUBLIC=1'
+          .\Start.cmd --check
+          if ($LASTEXITCODE -ne 1) { throw "Missing credentials accepted" }
+          Write-Host 'PASS incomplete configuration rejected'
+          exit 0
