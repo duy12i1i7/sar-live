@@ -1,0 +1,7 @@
+.git
+.env*
+videos
+dashboard/node_modules
+dashboard/dist
+*.onnx
+__pycache__

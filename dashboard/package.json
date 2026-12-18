@@ -1,0 +1,17 @@
+{
+  "dependencies": {
+    "@fontsource/inter": "^5.3.2",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "esbuild": "^0.27.3",
+    "lucide-react": "^0.577.0",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node test.cjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.58.2"
+  }
+}

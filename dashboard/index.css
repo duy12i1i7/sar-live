@@ -1,0 +1,346 @@
+
+:root {
+  --bg-dark: #0f1115;
+  --panel-bg: rgba(26, 29, 36, 0.7);
+  --panel-border: rgba(255, 255, 255, 0.1);
+  --accent: #00f0ff;
+  --accent-glow: rgba(0, 240, 255, 0.3);
+  --text-main: #ffffff;
+  --text-muted: #8b92a5;
+  --success: #00ff88;
+  --warning: #ffb800;
+  --danger: #ff3366;
+  --font-sans: 'Inter', sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--bg-dark);
+  color: var(--text-main);
+  height: 100vh;
+  overflow: hidden;
+  /* Premium radial gradient background */
+  background-image: radial-gradient(circle at 50% 0%, #1a1f2e 0%, var(--bg-dark) 50%);
+}
+
+#root {
+  height: 100%;
+}
+
+/* Base Panel Styles */
+.panel {
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  backdrop-filter: blur(10px);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.2);
+  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.panel:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.panel-header {
+  font-size: 0.85rem;
+  font-weight: 600;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+/* Layout Grid */
+.dashboard {
+  display: grid;
+  grid-template-columns: 3fr 1fr;
+  grid-template-rows: 1fr auto;
+  gap: 16px;
+  height: 100%;
+  padding: 16px;
+}
+
+/* Main View Area */
+.main-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  height: 100%;
+  overflow: hidden;
+}
+
+.top-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  flex: 2; /* 2/3 of main view height */
+}
+
+.middle-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  flex: 1; /* 1/3 of main view height */
+}
+
+/* Right Sidebar */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  height: 100%;
+}
+
+.sidebar-title {
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  text-align: center;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--panel-border);
+  margin-bottom: 8px;
+  color: var(--accent);
+  text-shadow: 0 0 10px var(--accent-glow);
+}
+
+.detection-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+  overflow-y: auto;
+}
+
+.detection-item {
+  position: relative;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--accent);
+  box-shadow: 0 0 15px var(--accent-glow);
+  aspect-ratio: 4/3;
+}
+
+/* Footer Telemetry */
+.footer {
+  grid-column: 1 / 3;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+}
+
+/* Specific Components */
+.video-container {
+  flex: 1;
+  background: #000;
+  border-radius: 8px;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.video-container img, .video-container video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.8;
+}
+
+/* Overlay for fake camera UI */
+.cam-overlay {
+  position: absolute;
+  top: 0; left: 0; right: 0; bottom: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(rgba(0,0,0,0) 50%, rgba(0,0,0,0.1) 50%),
+    linear-gradient(90deg, rgba(255,0,0,0.03), rgba(0,255,0,0.01), rgba(0,0,255,0.03));
+  background-size: 100% 4px, 6px 100%;
+  z-index: 10;
+}
+
+.crosshair {
+  position: absolute;
+  top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  width: 40px; height: 40px;
+  border: 1px solid rgba(255,255,255,0.3);
+  border-radius: 50%;
+  z-index: 10;
+}
+.crosshair::before, .crosshair::after {
+  content: '';
+  position: absolute;
+  background: rgba(255,255,255,0.5);
+}
+.crosshair::before { top: -10px; bottom: -10px; left: 19px; width: 1px; }
+.crosshair::after { left: -10px; right: -10px; top: 19px; height: 1px; }
+
+/* Radar Mockup */
+.radar-grid {
+  /* LAP DAY khung (nhu ban goc). Vong tron van tron vi chinh KHUNG duoc ep vuong
+     (.radar-panel ben duoi) - ep vuong o day thay vi o khung thi se thua le hai ben. */
+  flex: 1;
+  position: relative;
+  background: #05070a;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.radar-circle {
+  position: absolute;
+  border: 1px solid rgba(0, 240, 255, 0.2);
+  border-radius: 50%;
+}
+.radar-circle:nth-child(1) { width: 40%; height: 40%; }
+.radar-circle:nth-child(2) { width: 70%; height: 70%; }
+.radar-circle:nth-child(3) { width: 100%; height: 100%; }
+
+.radar-cross {
+  position: absolute;
+  background: rgba(0, 240, 255, 0.2);
+}
+.radar-cross.v { width: 1px; height: 100%; }
+.radar-cross.h { width: 100%; height: 1px; }
+
+/* Nem quat radar.
+   Ban 1: hinh CHU NHAT 50%x50% xoay quanh goc duoi-trai -> canh quat vuong, rat gia.
+   Ban 2: inset:-25% => khoi 150%x150%, ma khung radar KHONG VUONG (~420x470) nen
+          border-radius:50% ra hinh ELIP. Elip xoay thi ban kinh doi theo goc -> quet
+          toi goc khung la HUT. Vat xoay bat buoc phai VUONG.
+   Ban nay: width 150% + aspect-ratio 1 => hinh VUONG (~630px) tu can giua, phu kin
+   duong cheo khung (sqrt(420^2+470^2)=630) o MOI goc xoay -> khong bao gio hut.
+
+   Mo theo GOC (khong phai theo ban kinh): canh DAN DAU cua nem sang ro nhu mot tia,
+   roi nhat dan ve phia sau thanh vet duoi - dung kieu radar. Da tung dap them mask
+   radial-gradient (dam o tam, nhat ra bien) nhung no DE CHET vet mo theo goc nay. */
+.radar-sweep {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 150%;
+  aspect-ratio: 1 / 1;
+  /* translate la thuoc tinh RIENG nen khong bi transform:rotate cua @keyframes de len */
+  translate: -50% -50%;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    rgba(0, 240, 255, 0.85) 0deg,
+    rgba(0, 240, 255, 0.55) 4deg,
+    rgba(0, 240, 255, 0.28) 14deg,
+    rgba(0, 240, 255, 0.12) 30deg,
+    rgba(0, 240, 255, 0.04) 48deg,
+    rgba(0, 240, 255, 0) 70deg,
+    rgba(0, 240, 255, 0) 360deg
+  );
+  /* closest-side tren hinh vuong = 50% canh (~315px). Tat han o ~72% (~227px) tuc
+     vua qua duong tron ngoai cung cua radar. */
+  /* reverse = quay NGUOC chieu kim dong ho. Tien the: conic-gradient tang goc theo
+     chieu kim dong ho, nen khi quay nguoc thi canh SANG (0deg) thanh canh DAN DAU,
+     vet mo keo lai phia sau - dung kieu radar. Quay xuoi thi canh sang lai di sau. */
+  animation: sweep 4s linear infinite reverse;
+  pointer-events: none;
+}
+
+@keyframes sweep {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.radar-dot {
+  position: absolute;
+  width: 8px; height: 8px;
+  background: var(--accent);
+  border-radius: 50%;
+  box-shadow: 0 0 10px var(--accent);
+}
+.radar-dot::after {
+  content: attr(data-label);
+  position: absolute;
+  top: 10px; left: 10px;
+  font-size: 0.7rem;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+/* Telemetry Stats */
+.telemetry-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.stat-box {
+  display: flex;
+  flex-direction: column;
+}
+
+.stat-label {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.stat-value {
+  font-family: var(--font-mono);
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--text-main);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* System Status List */
+.sys-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.sys-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.85rem;
+  padding: 4px 8px;
+  background: rgba(255,255,255,0.05);
+  border-radius: 4px;
+}
+
+.badge {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+.badge.ok { background: rgba(0, 255, 136, 0.2); color: var(--success); }
+.badge.err { background: rgba(255, 51, 102, 0.2); color: var(--danger); }
+
+/* Custom Scrollbar */
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.4); }

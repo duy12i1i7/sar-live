@@ -1,0 +1,163 @@
+import asyncio
+import logging
+import os
+import secrets
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import aiohttp
+from aiohttp import web
+from aiortc import (RTCPeerConnection, RTCRtpSender, RTCConfiguration,
+                    RTCIceServer, RTCSessionDescription, RTCBundlePolicy)
+
+from engine import Detector
+from media import Camera, LiveTrack
+
+logging.basicConfig(level=logging.INFO)
+logging.getLogger('aioice').setLevel(logging.WARNING)
+PUBLIC = os.getenv("PUBLIC","0") == "1"
+PASSWORD = os.getenv("VIEW_PASSWORD","")
+UI = Path("dashboard/dist")
+publisher = None
+cams = []
+
+
+async def api(path, payload=None, method='POST'):
+    url = 'https://rtc.live.cloudflare.com/v1/apps/'+os.environ['SFU_APP_ID']+'/sessions/'+path
+    headers = {"Authorization": "Bearer "+os.environ["SFU_SECRET"]}
+    async with client.request(method,url,json=payload,headers=headers) as resp:
+        resp.raise_for_status()
+        data = await resp.json()
+        for item in [data]+data.get("tracks",[]):
+            if item.get("errorCode"):
+                raise RuntimeError(str(item["errorCode"]))
+        return data
+
+
+async def publish():
+    global publisher
+    while True:
+        pc = RTCPeerConnection(RTCConfiguration(
+            iceServers=[RTCIceServer("stun:stun.cloudflare.com:3478")],
+            bundlePolicy=RTCBundlePolicy.MAX_BUNDLE))
+        try:
+            codecs = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType=="video/H264"]
+            for cam in cams:
+                trans = pc.addTransceiver(LiveTrack(cam),direction="sendonly")
+                trans.setCodecPreferences(codecs)
+            await pc.setLocalDescription(await pc.createOffer())
+            session = (await api("new"))["sessionId"]
+            tracks = [dict(location="local",mid=t.mid,trackName=c.name)
+                      for t,c in zip(pc.getTransceivers(),cams)]
+            reply = await api(session+"/tracks/new",dict(tracks=tracks,
+                    sessionDescription=dict(type="offer",sdp=pc.localDescription.sdp)))
+            if len(reply["tracks"])!=3:
+                raise RuntimeError("Incomplete publication")
+            await pc.setRemoteDescription(RTCSessionDescription(**reply["sessionDescription"]))
+            async with asyncio.timeout(20):
+                while pc.connectionState!="connected":
+                    await asyncio.sleep(.2)
+            publisher = session
+            logging.info("Cloudflare SFU connected")
+            previous = None
+            while pc.connectionState=="connected":
+                await asyncio.sleep(6)
+                stats = await pc.getStats()
+                counts = [s.packetsSent for s in stats.values() if s.type=="outbound-rtp"]
+                if len(counts)!=3 or (previous and any(a==b for a,b in zip(counts,previous))):
+                    raise RuntimeError("Stalled video sender")
+                previous = counts
+        except Exception:
+            logging.exception("SFU connection failed")
+        finally:
+            publisher = None
+            await pc.close()
+        await asyncio.sleep(5)
+
+
+@web.middleware
+async def guard(request,handler):
+    if PUBLIC:
+        try:
+            auth = aiohttp.BasicAuth.decode(request.headers.get("Authorization",""))
+        except ValueError:
+            auth = None
+        if not auth or auth.login!="sar" or not secrets.compare_digest(auth.password.encode(),PASSWORD.encode()):
+            raise web.HTTPUnauthorized(headers={"WWW-Authenticate":'Basic realm="SAR"'})
+    elif request.host.split(':')[0] not in ("localhost","127.0.0.1") or "CF-Ray" in request.headers:
+        raise web.HTTPForbidden()
+    if request.path=="/live" and urlsplit(request.headers.get("Origin","")).netloc!=request.host:
+        raise web.HTTPForbidden()
+    return await handler(request)
+
+
+async def live(request):
+    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=65536)
+    await ws.prepare(request)
+    try:
+        source = publisher
+        if PUBLIC:
+            if not source:
+                await ws.send_json(dict(wait=True))
+                return ws
+            session = (await api("new"))["sessionId"]
+            remote = [dict(location="remote",sessionId=source,trackName=c.name) for c in cams]
+            reply = await api(session+"/tracks/new",dict(tracks=remote))
+            mids = {t['mid']:int(t['trackName'][1:])-1 for t in reply["tracks"]}
+            if set(mids.values())!={0,1,2}:
+                raise RuntimeError("Missing camera")
+            await ws.send_json(dict(offer=reply["sessionDescription"],mids=mids))
+            ans = await ws.receive_json(timeout=18)
+            await api(session+"/renegotiate",dict(sessionDescription=dict(type="answer",sdp=ans["sdp"])),"PUT")
+        async def read():
+            async for msg in ws:
+                break
+        reader = asyncio.create_task(read())
+        try:
+            while not reader.done() and source==publisher:
+                state = [c.latest for c in cams]
+                await ws.send_json(dict(device=cams[0].detector.device, cameras=[
+                    dict(objects=s[1],ready=s[3],loops=c.loops) for s,c in zip(state,cams)]))
+                if not PUBLIC:
+                    for i,s in enumerate(state):
+                        if s[2]:
+                            await ws.send_bytes(bytes([i])+s[2])
+                await asyncio.sleep(.1)
+        finally:
+            reader.cancel()
+            await asyncio.gather(reader,return_exceptions=True)
+    except Exception:
+        logging.exception("Viewer disconnected")
+    finally:
+        await ws.close()
+    return ws
+
+
+async def lifecycle(app):
+    global client
+    if PUBLIC and (not os.getenv("SFU_APP_ID") or not os.getenv("SFU_SECRET") or len(PASSWORD)<16 or not PASSWORD.isascii()):
+        raise RuntimeError("Set SFU_APP_ID, SFU_SECRET and VIEW_PASSWORD (16+ ASCII characters)")
+    detector = Detector()
+    logging.info("YOLO26n %s", detector.device)
+    for i in range(1,4):
+        cams.append(Camera(i,detector,not PUBLIC))
+        cams[-1].start()
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as client:
+        task = asyncio.create_task(publish()) if PUBLIC else None
+        yield
+        if task:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
+
+async def index(request):
+    return web.FileResponse(UI/"index.html",headers={"Cache-Control":"no-store"})
+
+
+if __name__=="__main__":
+    app = web.Application(middlewares=[guard])
+    app.cleanup_ctx.append(lifecycle)
+    app.router.add_get("/live",live)
+    app.router.add_get("/",index)
+    app.router.add_static("/",UI)
+    web.run_app(app,host="0.0.0.0",port=8080)

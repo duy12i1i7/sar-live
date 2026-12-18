@@ -1,0 +1,34 @@
+name: Container and playback
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build Windows host's Linux container
+        run: |
+          docker compose config -q
+          docker build -t sar-live .
+      - name: Generate test clips outside image
+        run: |
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/ultralytics/ultralytics/main/ultralytics/assets/bus.jpg -o bus.jpg
+          sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+          for i in 1 2 3; do
+            codec=libx265
+            if [ "$i" = 1 ]; then codec=libx264; fi
+            ffmpeg -loglevel error -loop 1 -framerate 10 -i bus.jpg -t 2 -vf scale=540:720 -c:v "$codec" -pix_fmt yuv420p -preset ultrafast videos/$i.mp4
+          done
+      - name: Run same image with CPU provider in CI
+        run: |
+          docker run -d --name sar -p 127.0.0.1:8080:8080 -v "$PWD/videos:/srv/videos:ro" -e DEVICE=cpu sar-live
+          npm --prefix dashboard ci
+          curl -fsS --retry-all-errors --retry 5 http://127.0.0.1:8080/
+          CHROME=$(which google-chrome) npm --prefix dashboard test
+      - if: always()
+        run: docker logs sar || true

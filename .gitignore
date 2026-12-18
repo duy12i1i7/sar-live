@@ -1,0 +1,7 @@
+.env
+videos/*
+!videos/README.txt
+*.onnx
+__pycache__/
+dashboard/node_modules
+dashboard/dist/
