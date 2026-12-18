@@ -22,7 +22,9 @@ jobs:
           for i in 1 2 3; do
             codec=libx265
             if [ "$i" = 1 ]; then codec=libx264; fi
-            ffmpeg -loglevel error -loop 1 -framerate 10 -i bus.jpg -t 2 -vf scale=540:720 -c:v "$codec" -pix_fmt yuv420p -preset ultrafast videos/$i.mp4
+            fmt=yuv420p
+            if [ "$i" = 2 ]; then fmt=yuv420p10le; fi
+            ffmpeg -loglevel error -loop 1 -framerate 10 -i bus.jpg -t 2 -vf scale=540:720 -c:v "$codec" -pix_fmt "$fmt" -preset ultrafast videos/$i.mp4
           done
       - name: Run same image with CPU provider in CI
         run: |
@@ -30,6 +32,7 @@ jobs:
           npm --prefix dashboard ci
           curl -fsS --retry-all-errors --retry 5 http://127.0.0.1:8080/
           CHROME=$(which google-chrome) npm --prefix dashboard test
+          docker run --rm -i -v "$PWD/videos:/srv/videos:ro" -e DEVICE=cpu --entrypoint python sar-live - < test_playback.py
           docker run --rm -i --entrypoint python sar-live -u - < test_rtc.py
       - if: always()
         run: docker logs sar || true

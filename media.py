@@ -7,6 +7,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import av
+from av.codec.hwaccel import HWAccel
 import cv2
 import numpy as np
 from aiortc import VideoStreamTrack
@@ -44,35 +45,84 @@ class Camera:
         self.latest = (self.empty, [], None, False)
         self.loops = 0
 
+        self.frames = 0
+        self.last_log = 0
+        self.signature = None
+        self.try_gpu = False
+
+    def play_once(self):
+        stat = self.path.stat()
+        signature = (stat.st_size, stat.st_mtime_ns)
+        if signature != self.signature:
+            self.signature = signature
+            self.last_log = 0
+            self.try_gpu = (os.getenv("DECODER","auto") != "cpu" and
+                            os.getenv("DEVICE","cuda") == "cuda")
+        accel = HWAccel("cuda", allow_software_fallback=True) if self.try_gpu else None
+        with av.open(str(self.path), format="mov", options={"protocol_whitelist":"file"},
+                     hwaccel=accel) as src:
+            # Some drone files have additional low-resolution preview tracks.
+            stream = max(src.streams.video, key=lambda s: (
+                not bool(s.disposition & av.stream.Disposition.attached_pic),
+                s.width*s.height))
+            ctx = stream.codec_context
+            ctx.thread_count = 1 if ctx.is_hwaccel else 3
+            rate = float(stream.average_rate or 25)
+            if not 1 <= rate <= 240:
+                rate = 25
+            previous, elapsed, due = None, 0., 0.
+            start = None
+            for frame in src.decode(stream):
+                now = time.monotonic()
+                if start is None:
+                    start = now
+                    if not self.last_log:
+                        logging.info("%s %s codec=%s profile=%s %dx%d %s %.2f fps decoder=%s",
+                                     self.name, self.path, ctx.name, ctx.profile, frame.width,
+                                     frame.height, frame.format.name, rate,
+                                     "NVDEC" if ctx.is_hwaccel else "CPU")
+                        self.last_log = now
+                        self.frames = 0
+                else:
+                    delta = frame.time-previous if previous is not None and frame.time is not None else 0
+                    elapsed += delta if 0 < delta <= 1 else 1/rate
+                previous = frame.time
+                if elapsed+1e-5 < due:
+                    continue
+                delay = start+elapsed-now
+                # If decode or detection falls behind, rebase instead of dropping
+                # every remaining frame. Playback may slow down under load.
+                if delay < -.15:
+                    start = now-elapsed
+                elif delay > 0:
+                    time.sleep(delay)
+                image, objects = annotate(frame, self.detector)
+                jpeg = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY,75])[1].tobytes() if self.preview else None
+                self.latest = (image, objects, jpeg, True)
+                self.frames += 1
+                due = max(due+1/FPS, elapsed)
+                now = time.monotonic()
+                if now-self.last_log >= 15:
+                    logging.info("%s %.1f processed fps, loops=%d", self.name,
+                                 self.frames/(now-self.last_log), self.loops)
+                    self.last_log, self.frames = now, 0
+            if start is None:
+                raise ValueError("No decodable frames")
+            time.sleep(max(0, start+elapsed+1/rate-time.monotonic()))
+            self.loops += 1
+
     def run(self):
         while True:
             try:
-                with av.open(str(self.path), format="mov", options={"protocol_whitelist":"file"}) as src:
-                    stream = src.streams.video[0]
-                    stream.codec_context.thread_count = 2
-                    rate = float(stream.average_rate or 25)
-                    start, due, first = time.monotonic(), 0, None
-                    for i, frame in enumerate(src.decode(stream)):
-                        if first is None:
-                            first = frame.time or 0
-                        pts = frame.time-first if frame.time is not None else i/rate
-                        if pts+1e-5 < due:
-                            continue
-                        delay = start+pts-time.monotonic()
-                        if delay < -.15 and i:
-                            continue
-                        time.sleep(max(0,delay))
-                        image, objects = annotate(frame, self.detector)
-                        jpeg = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY,75])[1].tobytes() if self.preview else None
-                        self.latest = (image, objects, jpeg, True)
-                        due = max(due+1/FPS, pts)
-                    if first is None:
-                        raise ValueError("Empty video")
-                    time.sleep(max(0, start+pts+1/rate-time.monotonic()))
-                    self.loops += 1
+                self.play_once()
             except Exception as exc:
+                if self.try_gpu and not isinstance(exc, FileNotFoundError):
+                    logging.warning("%s GPU path failed (%s), retrying CPU decode", self.name, exc)
+                    self.try_gpu = False
+                    self.last_log = 0
+                    continue
                 self.latest = (self.empty, [], None, False)
-                logging.warning('%s: %s', self.name, exc)
+                logging.warning('%s %s: %s: %s', self.name, self.path, type(exc).__name__, exc)
                 time.sleep(4)
 
     def start(self):

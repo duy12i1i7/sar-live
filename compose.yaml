@@ -11,6 +11,7 @@ services:
       VIEW_PASSWORD: ${VIEW_PASSWORD:-}
       PUBLIC: ${PUBLIC:-0}
       ENCODER: ${ENCODER:-auto}
+      DECODER: ${DECODER:-auto}
       FPS: ${FPS:-20}
   tunnel:
     image: cloudflare/cloudflared:latest
