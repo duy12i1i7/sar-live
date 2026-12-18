@@ -31,3 +31,27 @@ jobs:
           if ($LASTEXITCODE -ne 1) { throw "Missing credentials accepted" }
           Write-Host 'PASS incomplete configuration rejected'
           exit 0
+      - name: Check tunnel detection with simulated Docker output
+        shell: pwsh
+        run: |
+          $dir = New-Item -Type Directory -Path "$env:RUNNER_TEMP/mocks"
+          $env:PATH = "$dir;$env:PATH"
+          @'
+          @echo off
+          if "%1"=="inspect" echo %MOCK_STATE%
+          if "%4"=="ps" echo abc123
+          if "%4"=="logs" echo %MOCK_LOG%
+          exit /b 0
+          '@ | Set-Content "$dir/docker.cmd" -Encoding ascii
+          $env:MOCK_STATE="running"
+          $env:MOCK_LOG="INF Registered tunnel connection connIndex=2"
+          .\Start.cmd --check-tunnel
+          if ($LASTEXITCODE -ne 0) { throw "Registered tunnel not recognized" }
+          $env:MOCK_LOG="starting"
+          .\Start.cmd --check-tunnel
+          if ($LASTEXITCODE -ne 1) { throw "Pending tunnel not recognized" }
+          $env:MOCK_STATE="restarting"
+          .\Start.cmd --check-tunnel
+          if ($LASTEXITCODE -ne 2) { throw "Restarting tunnel not recognized" }
+          Write-Host 'PASS registered, pending, restarting'
+          exit 0

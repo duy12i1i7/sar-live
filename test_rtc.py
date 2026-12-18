@@ -48,7 +48,19 @@ async def check():
         assert path=="local/tracks/new"
         await peer.setRemoteDescription(aiortc.RTCSessionDescription(**payload['sessionDescription']))
         await peer.setLocalDescription(await peer.createAnswer())
-        return dict(tracks=payload['tracks'],sessionDescription=vars(peer.localDescription))
+        # In a bundled answer only the primary section needs ICE candidates.
+        answer = vars(peer.localDescription)
+        lines = []
+        section = 0
+        for line in answer["sdp"].splitlines():
+            if line.startswith("m="):
+                section += 1
+            if section > 1 and line.startswith(("a=candidate:", "a=end-of-candidates")):
+                continue
+            lines.append(line)
+        assert section == 3 and any(line.startswith("a=candidate:") for line in lines)
+        answer["sdp"] = "\r\n".join(lines)+"\r\n"
+        return dict(tracks=payload['tracks'],sessionDescription=answer)
 
     server.api=local_api
     task=asyncio.create_task(server.publish())

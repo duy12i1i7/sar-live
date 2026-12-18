@@ -69,6 +69,41 @@ def transport_status(pc):
             f"local={local} remote={remote}")
 
 
+def bundled_answer(answer):
+    """Preserve the shared ICE candidates when aiortc uses MAX_BUNDLE.
+
+    aiortc 1.14 indexes remote media by ICE transport. The last section
+    overwrites the first one, even when only the bundle tag has candidates.
+    Keep original SDP attributes and only fill missing shared candidates.
+    """
+    lines = answer["sdp"].splitlines()
+    sections = [[]]
+    for line in lines:
+        if line.startswith("m="):
+            sections.append([])
+        sections[-1].append(line)
+    group = next((s.split()[1:] for s in sections[0] if s.startswith("a=group:BUNDLE ")), [])
+    by_mid = {line[6:]: part for part in sections[1:] for line in part if line.startswith("a=mid:")}
+    counts = [sum(s.startswith("a=candidate:") for s in part) for part in sections[1:]]
+    logging.info("SFU answer ICE counts=%s bundle=%d", counts, len(group))
+    if not group or group[0] not in by_mid:
+        return RTCSessionDescription(**answer)
+    primary = by_mid[group[0]]
+    candidates = [s for s in primary if s.startswith("a=candidate:")]
+    if not candidates:
+        return RTCSessionDescription(**answer)
+    for mid in group[1:]:
+        part = by_mid.get(mid)
+        if not part or part[0].split()[1] == "0" or any(s.startswith("a=candidate:") for s in part):
+            continue
+        index = part.index("a=end-of-candidates") if "a=end-of-candidates" in part else len(part)
+        part[index:index] = candidates
+        if "a=end-of-candidates" in primary and "a=end-of-candidates" not in part:
+            part.append("a=end-of-candidates")
+    return RTCSessionDescription(type=answer["type"], sdp="\r\n".join(
+        line for part in sections for line in part)+"\r\n")
+
+
 async def publish():
     global publisher
     while True:
@@ -88,7 +123,7 @@ async def publish():
                     sessionDescription=dict(type="offer",sdp=pc.localDescription.sdp)))
             if len(reply["tracks"])!=3:
                 raise RuntimeError("Incomplete publication")
-            await pc.setRemoteDescription(RTCSessionDescription(**reply["sessionDescription"]))
+            await pc.setRemoteDescription(bundled_answer(reply["sessionDescription"]))
             logging.info("SFU answer received %s", transport_status(pc))
             async with asyncio.timeout(30):
                 while pc.connectionState!="connected":
