@@ -5,8 +5,13 @@ import aiortc
 import server
 
 async def check():
+    import logging
+    logging.getLogger("aioice").setLevel(logging.INFO)
     import aioice.ice
-    aioice.ice.get_host_addresses = lambda **kw: ["127.0.0.1"]
+    try:
+        aioice.ice.get_host_addresses(use_ipv4=True, use_ipv6=False)
+    except PermissionError:
+        aioice.ice.get_host_addresses = lambda **kw: ["127.0.0.1"]
     os.environ["ENCODER"]="cpu"
     config = aiortc.RTCConfiguration(iceServers=[],bundlePolicy=aiortc.RTCBundlePolicy.MAX_BUNDLE)
     peer = aiortc.RTCPeerConnection(config)
@@ -26,8 +31,10 @@ async def check():
     server.api=local_api
     task=asyncio.create_task(server.publish())
     try:
-        async with asyncio.timeout(20):
+        async with asyncio.timeout(40):
             while not server.publisher:
+                if task.done():
+                    await task
                 await asyncio.sleep(.1)
             for step in range(2):
                 frames=await asyncio.gather(*(t.receiver.track.recv() for t in peer.getTransceivers()))

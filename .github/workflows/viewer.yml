@@ -2,7 +2,7 @@ name: Browser WebRTC
 on:
   workflow_dispatch:
   push:
-    paths: ['.github/workflows/viewer.yml', 'test_viewer.py', 'media.py', 'server.py', 'dashboard/**']
+    paths: ['.github/workflows/viewer.yml', 'test_viewer.py', 'test_rtc.py', 'media.py', 'server.py', 'dashboard/**']
 permissions:
   contents: read
 jobs:
@@ -27,6 +27,8 @@ jobs:
           cp videos/1.mp4 videos/3.mp4
           npm --prefix dashboard ci
           npm --prefix dashboard run build
+      - name: Test publisher to local peer
+        run: python test_rtc.py
       - name: Subscribe in Chrome using local signaling
         run: |
           export CHROME=$(which google-chrome) PUBLIC=1 ENCODER=cpu DEVICE=cpu VIEW_PASSWORD=$(openssl rand -hex 16) FPS=10
