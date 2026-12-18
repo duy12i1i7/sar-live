@@ -18,6 +18,7 @@ async def api(path, payload=None, method=None):
     if method == "PUT":
         await peer.setRemoteDescription(aiortc.RTCSessionDescription(**payload['sessionDescription']))
         return {}
+    assert [t["sessionId"] for t in payload["tracks"]] == ["source-1","source-2","source-3"]
     for cam in server.cams:
         trans = peer.addTransceiver(server.LiveTrack(cam), direction="sendonly")
         trans.setCodecPreferences([x for x in aiortc.RTCRtpSender.getCapabilities("video").codecs
@@ -28,12 +29,15 @@ async def api(path, payload=None, method=None):
 
 
 server.api = api
-server.publisher = "test"
+
 detector = server.Detector()
 for i in range(1,4):
     cam = server.Camera(i,detector,False)
     cam.start()
     server.cams.append(cam)
+    pub = server.Publication(cam)
+    pub.current = (f"source-{i}", cam.name)
+    server.publications.append(pub)
 app = web.Application(middlewares=[server.guard])
 app.router.add_get('/live',server.live)
 app.router.add_get('/',server.index)

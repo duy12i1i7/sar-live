@@ -36,7 +36,7 @@ async def check():
         aioice.ice.get_host_addresses = lambda **kw: ["127.0.0.1"]
     os.environ["ENCODER"]="cpu"
     config = aiortc.RTCConfiguration(iceServers=[],bundlePolicy=aiortc.RTCBundlePolicy.MAX_BUNDLE)
-    peer = aiortc.RTCPeerConnection(config)
+    peers = {}
     server.RTCPeerConnection = lambda _: aiortc.RTCPeerConnection(config)
     server.cams = [server.Camera(i,None,False) for i in range(1,4)]
     for i,cam in enumerate(server.cams):
@@ -44,43 +44,56 @@ async def check():
 
     async def local_api(path,payload=None):
         if path=="new":
-            return {"sessionId":"local"}
-        assert path=="local/tracks/new"
+            sid = str(len(peers))
+            peers[sid] = aiortc.RTCPeerConnection(config)
+            return {"sessionId":sid}
+        sid = path.split("/")[0]
+        peer = peers[sid]
+        assert len(payload["tracks"]) == 1
         await peer.setRemoteDescription(aiortc.RTCSessionDescription(**payload['sessionDescription']))
         await peer.setLocalDescription(await peer.createAnswer())
-        # In a bundled answer only the primary section needs ICE candidates.
-        answer = vars(peer.localDescription)
-        lines = []
-        section = 0
-        for line in answer["sdp"].splitlines():
-            if line.startswith("m="):
-                section += 1
-            if section > 1 and line.startswith(("a=candidate:", "a=end-of-candidates")):
-                continue
-            lines.append(line)
-        assert section == 3 and any(line.startswith("a=candidate:") for line in lines)
-        answer["sdp"] = "\r\n".join(lines)+"\r\n"
-        return dict(tracks=payload['tracks'],sessionDescription=answer)
+        return dict(tracks=payload['tracks'],sessionDescription=vars(peer.localDescription))
 
-    server.api=local_api
-    task=asyncio.create_task(server.publish())
+    server.api = local_api
+    pubs = [server.Publication(c) for c in server.cams]
+    server.publications[:] = pubs
+    tasks = [asyncio.create_task(p.run()) for p in pubs]
     try:
         async with asyncio.timeout(40):
-            while not server.publisher:
-                if task.done():
-                    await task
+            while not all(server.sources()):
                 await asyncio.sleep(.1)
-            for step in range(2):
-                frames=await asyncio.gather(*(t.receiver.track.recv() for t in peer.getTransceivers()))
-                assert len(frames)==3
-                assert all(abs(f.to_ndarray(format="bgr24").mean()-(i+1)*50)<8 for i,f in enumerate(frames))
-            await asyncio.sleep(6.3)
-            assert server.publisher=="local"
-            print("PASS three H.264 WebRTC tracks")
+            initial = server.sources()
+            assert len(set(s for s,n in initial))==3
+            for i,(sid,name) in enumerate(initial):
+                assert name==f"D{i+1}"
+                frame = await peers[sid].getTransceivers()[0].receiver.track.recv()
+                assert abs(frame.to_ndarray(format="bgr24").mean()-(i+1)*50)<8
+            print("PASS three independent H.264 WebRTC sessions")
+            original = server.api
+            async def missing(path,payload=None):
+                if path=="new":
+                    return dict(sessionId="viewer")
+                assert [t["sessionId"] for t in payload["tracks"]]==[s for s,n in initial]
+                return server.check_reply({"tracks":[{},{"trackName":"D2","errorCode":"not_found_track_error"},{}]},payload)
+            server.api = missing
+            assert not await server.subscribe(None,initial)
+            assert not any(p.restart.is_set() for p in pubs)
+            await asyncio.sleep(3.2)
+            assert not await server.subscribe(None,initial)
+            server.api = original
+            while not pubs[1].current or pubs[1].current == initial[1]:
+                await asyncio.sleep(.1)
+            assert pubs[0].current == initial[0] and pubs[2].current == initial[2]
+            pubs[1].missing(initial[1])
+            assert pubs[1].missing_at is None
+            await asyncio.sleep(3)
+            print("PASS missing D2 republished, D1 and D3 unchanged")
     finally:
-        task.cancel()
-        await asyncio.gather(task,return_exceptions=True)
-        await peer.close()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks,return_exceptions=True)
+        for peer in peers.values():
+            await peer.close()
 
 if __name__=="__main__":
     asyncio.run(check())

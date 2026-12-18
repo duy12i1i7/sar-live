@@ -31,7 +31,7 @@ jobs:
         run: python test_rtc.py
       - name: Subscribe in Chrome using local signaling
         run: |
-          export CHROME=$(which google-chrome) PUBLIC=1 ENCODER=cpu DEVICE=cpu VIEW_PASSWORD=$(openssl rand -hex 16) FPS=10
+          export CHROME=$(which google-chrome) PUBLIC=1 LATE_JOIN=1 ENCODER=cpu DEVICE=cpu VIEW_PASSWORD=$(openssl rand -hex 16) FPS=10
           python -u test_viewer.py &
           pid=$!
           trap 'kill $pid' EXIT

@@ -28,7 +28,7 @@ ENCODER=auto
 ```
 
 4. Chạy lại **Start.cmd** hoặc `docker compose --profile online up -d --build`. Mở URL HTTPS của bạn từ mạng khác. Tên đăng nhập **sar**, mật khẩu là VIEW_PASSWORD. Chỉ chia sẻ URL và mật khẩu xem với người được phép. Đổi mật khẩu và khởi động lại sau khi chia sẻ. Với nội dung nhạy cảm nên bật thêm Cloudflare Access.
-5. Kiểm tra đủ ba ô và radar. Tunnel chuyển trang web, tín hiệu WebRTC và dữ liệu radar. Ba luồng H.264 đi qua Realtime SFU, không gửi video qua Tunnel công khai. Chế độ PUBLIC=0 chỉ xem thử trên loopback bằng ảnh JPEG. Đặt lại PUBLIC=0 và chạy Start.cmd để ngừng chia sẻ.
+5. Kiểm tra đủ ba ô và radar. Tunnel chuyển trang web, tín hiệu WebRTC và dữ liệu radar. Ba luồng H.264 đi qua Realtime SFU, không gửi video qua Tunnel công khai. Khi mở trực tiếp tại 127.0.0.1:8080, giao diện dùng ảnh JPEG từ máy chủ, độc lập với SFU kể cả khi PUBLIC=1. Mỗi camera có phiên phát riêng. Nếu SFU liên tục báo thiếu một nguồn, máy chủ tạo lại phiên của nguồn đó và trình duyệt từ xa tự kết nối lại. Đặt lại PUBLIC=0 và chạy Start.cmd để ngừng chia sẻ.
 
 ## Vận hành
 

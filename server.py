@@ -19,20 +19,42 @@ logging.getLogger('aioice').setLevel(logging.WARNING)
 PUBLIC = os.getenv("PUBLIC","0") == "1"
 PASSWORD = os.getenv("VIEW_PASSWORD","")
 UI = Path("dashboard/dist")
-publisher = None
+publications = []
 cams = []
+
+
+class MissingTracks(RuntimeError):
+    def __init__(self, indices):
+        super().__init__("SFU tracks unavailable")
+        self.indices = indices
+
+
+def check_reply(data, payload):
+    requested = (payload or {}).get("tracks", [])
+    missing = {"not_found_track_error","empty_track_error"}
+    if data.get("errorCode") in missing:
+        raise MissingTracks(range(len(requested)))
+    failed = []
+    for i,item in enumerate(data.get("tracks", [])):
+        if item.get("errorCode") in missing:
+            failed.append(next((k for k,req in enumerate(requested)
+                                if req.get("trackName")==item.get("trackName")), i))
+    if failed:
+        raise MissingTracks(failed)
+    for item in [data]+data.get("tracks",[]):
+        if item.get("errorCode"):
+            raise RuntimeError(str(item["errorCode"]))
+    return data
 
 
 async def api(path, payload=None, method='POST'):
     url = 'https://rtc.live.cloudflare.com/v1/apps/'+os.environ['SFU_APP_ID']+'/sessions/'+path
     headers = {"Authorization": "Bearer "+os.environ["SFU_SECRET"]}
     async with client.request(method,url,json=payload,headers=headers) as resp:
+        if resp.status == 404 and payload and "tracks" in payload:
+            check_reply(await resp.json(), payload)
         resp.raise_for_status()
-        data = await resp.json()
-        for item in [data]+data.get("tracks",[]):
-            if item.get("errorCode"):
-                raise RuntimeError(str(item["errorCode"]))
-        return data
+        return check_reply(await resp.json(), payload)
 
 
 async def publisher_ice():
@@ -69,86 +91,117 @@ def transport_status(pc):
             f"local={local} remote={remote}")
 
 
-def bundled_answer(answer):
-    """Preserve the shared ICE candidates when aiortc uses MAX_BUNDLE.
+class Publication:
+    def __init__(self, cam):
+        self.cam = cam
+        self.current = None
+        self.restart = asyncio.Event()
+        self.missing_at = None
 
-    aiortc 1.14 indexes remote media by ICE transport. The last section
-    overwrites the first one, even when only the bundle tag has candidates.
-    Keep original SDP attributes and only fill missing shared candidates.
-    """
-    lines = answer["sdp"].splitlines()
-    sections = [[]]
-    for line in lines:
-        if line.startswith("m="):
-            sections.append([])
-        sections[-1].append(line)
-    group = next((s.split()[1:] for s in sections[0] if s.startswith("a=group:BUNDLE ")), [])
-    by_mid = {line[6:]: part for part in sections[1:] for line in part if line.startswith("a=mid:")}
-    counts = [sum(s.startswith("a=candidate:") for s in part) for part in sections[1:]]
-    logging.info("SFU answer ICE counts=%s bundle=%d", counts, len(group))
-    if not group or group[0] not in by_mid:
-        return RTCSessionDescription(**answer)
-    primary = by_mid[group[0]]
-    candidates = [s for s in primary if s.startswith("a=candidate:")]
-    if not candidates:
-        return RTCSessionDescription(**answer)
-    for mid in group[1:]:
-        part = by_mid.get(mid)
-        if not part or part[0].split()[1] == "0" or any(s.startswith("a=candidate:") for s in part):
-            continue
-        index = part.index("a=end-of-candidates") if "a=end-of-candidates" in part else len(part)
-        part[index:index] = candidates
-        if "a=end-of-candidates" in primary and "a=end-of-candidates" not in part:
-            part.append("a=end-of-candidates")
-    return RTCSessionDescription(type=answer["type"], sdp="\r\n".join(
-        line for part in sections for line in part)+"\r\n")
+    def missing(self, source):
+        # Ignore late errors for a replaced session. Coalesce simultaneous
+        # viewers and require a second failed lookup after propagation.
+        if self.current != source or self.restart.is_set():
+            return
+        now = time.monotonic()
+        if self.missing_at is None:
+            self.missing_at = now
+        elif now - self.missing_at >= 3:
+            logging.warning("%s SFU publication missing, republishing", self.cam.name)
+            self.restart.set()
+
+    async def run(self):
+        while True:
+            self.restart.clear()
+            self.missing_at = None
+            pc = RTCPeerConnection(RTCConfiguration(
+                iceServers=await publisher_ice(), bundlePolicy=RTCBundlePolicy.MAX_BUNDLE))
+            try:
+                # A distinct transport per source prevents one missing publication
+                # from invalidating the other cameras' publisher sessions.
+                trans = pc.addTransceiver(LiveTrack(self.cam), direction="sendonly")
+                trans.setCodecPreferences([c for c in RTCRtpSender.getCapabilities("video").codecs
+                                           if c.mimeType == "video/H264"])
+                await pc.setLocalDescription(await pc.createOffer())
+                session = (await api("new"))["sessionId"]
+                name = self.cam.name
+                track = dict(location="local",mid=trans.mid,trackName=name)
+                reply = await api(session+"/tracks/new",dict(tracks=[track],
+                        sessionDescription=dict(type="offer",sdp=pc.localDescription.sdp)))
+                if len(reply["tracks"]) != 1:
+                    raise RuntimeError("Incomplete publication")
+                name = reply["tracks"][0].get("trackName") or name
+                await pc.setRemoteDescription(RTCSessionDescription(**reply["sessionDescription"]))
+                logging.info("%s SFU answer received %s", self.cam.name, transport_status(pc))
+                previous = 0
+                async with asyncio.timeout(30):
+                    while True:
+                        if pc.connectionState in ("failed","closed"):
+                            raise ConnectionError("WebRTC handshake failed")
+                        if pc.connectionState == "connected":
+                            stats = await trans.sender.getStats()
+                            previous = sum(s.packetsSent for s in stats.values() if s.type=="outbound-rtp")
+                            if previous:
+                                break
+                        await asyncio.sleep(.2)
+                self.current = (session,name)
+                logging.info("%s Cloudflare SFU connected, sending RTP", self.cam.name)
+                while pc.connectionState=="connected":
+                    try:
+                        await asyncio.wait_for(self.restart.wait(), timeout=6)
+                        break
+                    except TimeoutError:
+                        pass
+                    stats = await trans.sender.getStats()
+                    count = sum(s.packetsSent for s in stats.values() if s.type=="outbound-rtp")
+                    if count <= previous:
+                        raise RuntimeError("Stalled video sender")
+                    previous = count
+            except (TimeoutError, ConnectionError) as exc:
+                status = transport_status(pc) if pc.getTransceivers() else "initializing"
+                logging.error("%s SFU %s %s", self.cam.name, type(exc).__name__, status)
+            except Exception:
+                logging.exception("%s SFU connection failed", self.cam.name)
+            finally:
+                self.current = None
+                await pc.close()
+            await asyncio.sleep(1 if self.restart.is_set() else 5)
 
 
-async def publish():
-    global publisher
-    while True:
-        pc = RTCPeerConnection(RTCConfiguration(
-            iceServers=await publisher_ice(),
-            bundlePolicy=RTCBundlePolicy.MAX_BUNDLE))
-        try:
-            codecs = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType=="video/H264"]
-            for cam in cams:
-                trans = pc.addTransceiver(LiveTrack(cam),direction="sendonly")
-                trans.setCodecPreferences(codecs)
-            await pc.setLocalDescription(await pc.createOffer())
-            session = (await api("new"))["sessionId"]
-            tracks = [dict(location="local",mid=t.mid,trackName=c.name)
-                      for t,c in zip(pc.getTransceivers(),cams)]
-            reply = await api(session+"/tracks/new",dict(tracks=tracks,
-                    sessionDescription=dict(type="offer",sdp=pc.localDescription.sdp)))
-            if len(reply["tracks"])!=3:
-                raise RuntimeError("Incomplete publication")
-            await pc.setRemoteDescription(bundled_answer(reply["sessionDescription"]))
-            logging.info("SFU answer received %s", transport_status(pc))
-            async with asyncio.timeout(30):
-                while pc.connectionState!="connected":
-                    if pc.connectionState in ("failed","closed"):
-                        raise ConnectionError("WebRTC handshake failed")
-                    await asyncio.sleep(.2)
-            publisher = session
-            logging.info("Cloudflare SFU connected")
-            previous = None
-            while pc.connectionState=="connected":
-                await asyncio.sleep(6)
-                stats = await pc.getStats()
-                counts = [s.packetsSent for s in stats.values() if s.type=="outbound-rtp"]
-                if len(counts)!=3 or (previous and any(a==b for a,b in zip(counts,previous))):
-                    raise RuntimeError("Stalled video sender")
-                previous = counts
-        except (TimeoutError, ConnectionError) as exc:
-            status = transport_status(pc) if pc.getTransceivers() else "initializing"
-            logging.error("SFU %s %s", type(exc).__name__, status)
-        except Exception:
-            logging.exception("SFU connection failed")
-        finally:
-            publisher = None
-            await pc.close()
-        await asyncio.sleep(5)
+def sources():
+    return tuple(pub.current for pub in publications)
+
+
+async def subscribe(ws, source):
+    session = (await api("new"))["sessionId"]
+    remote = [dict(location="remote",sessionId=sid,trackName=name) for sid,name in source]
+    try:
+        reply = await api(session+"/tracks/new",dict(tracks=remote))
+    except MissingTracks as exc:
+        for i in exc.indices:
+            if i < len(source):
+                publications[i].missing(source[i])
+                logging.warning("%s SFU track unavailable, waiting for retry", cams[i].name)
+        return False
+    ids = {name:i for i,(_,name) in enumerate(source)}
+    mids = {t['mid']:ids[t['trackName']] for t in reply["tracks"]}
+    if set(mids.values())!={0,1,2}:
+        raise RuntimeError("Missing camera")
+    await ws.send_json(dict(offer=reply["sessionDescription"],mids=mids))
+    ans = await ws.receive_json(timeout=18)
+    await api(session+"/renegotiate",dict(sessionDescription=dict(type="answer",sdp=ans["sdp"])),"PUT")
+    for i,pub in enumerate(publications):
+        if pub.current == source[i]:
+            pub.missing_at = None
+    logging.info("Viewer subscribed to D1 D2 D3")
+    return True
+
+
+def is_preview(request):
+    # Never serve JPEG frames through the public tunnel, even with a Host override.
+    return (request.host.split(':')[0].lower() in ("localhost","127.0.0.1")
+            and not any(h in request.headers for h in
+                        ("CF-Ray","CF-Connecting-IP","X-Forwarded-For","Forwarded","X-Forwarded-Proto")))
 
 
 @web.middleware
@@ -160,7 +213,7 @@ async def guard(request,handler):
             auth = None
         if not auth or auth.login!="sar" or not secrets.compare_digest(auth.password.encode(),PASSWORD.encode()):
             raise web.HTTPUnauthorized(headers={"WWW-Authenticate":'Basic realm="SAR"'})
-    elif request.host.split(':')[0] not in ("localhost","127.0.0.1") or "CF-Ray" in request.headers:
+    elif not is_preview(request):
         raise web.HTTPForbidden()
     if request.path=="/live" and urlsplit(request.headers.get("Origin","")).netloc!=request.host:
         raise web.HTTPForbidden()
@@ -170,31 +223,26 @@ async def guard(request,handler):
 async def live(request):
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=65536)
     await ws.prepare(request)
+    preview = is_preview(request)
+    if preview:
+        for cam in cams:
+            cam.preview += 1
     try:
-        source = publisher
-        if PUBLIC:
-            if not source:
+        source = sources()
+        if not preview:
+            if not source or not all(source) or not await subscribe(ws,source):
                 await ws.send_json(dict(wait=True))
                 return ws
-            session = (await api("new"))["sessionId"]
-            remote = [dict(location="remote",sessionId=source,trackName=c.name) for c in cams]
-            reply = await api(session+"/tracks/new",dict(tracks=remote))
-            mids = {t['mid']:int(t['trackName'][1:])-1 for t in reply["tracks"]}
-            if set(mids.values())!={0,1,2}:
-                raise RuntimeError("Missing camera")
-            await ws.send_json(dict(offer=reply["sessionDescription"],mids=mids))
-            ans = await ws.receive_json(timeout=18)
-            await api(session+"/renegotiate",dict(sessionDescription=dict(type="answer",sdp=ans["sdp"])),"PUT")
         async def read():
             async for msg in ws:
                 break
         reader = asyncio.create_task(read())
         try:
-            while not reader.done() and source==publisher:
+            while not reader.done() and (preview or source==sources()):
                 state = [c.latest for c in cams]
                 await ws.send_json(dict(device=cams[0].detector.device, cameras=[
                     dict(objects=s[1],ready=s[3],loops=c.loops) for s,c in zip(state,cams)]))
-                if not PUBLIC:
+                if preview:
                     for i,s in enumerate(state):
                         if s[2]:
                             await ws.send_bytes(bytes([i])+s[2])
@@ -202,9 +250,14 @@ async def live(request):
         finally:
             reader.cancel()
             await asyncio.gather(reader,return_exceptions=True)
+    except (ConnectionResetError, aiohttp.ClientConnectionResetError):
+        pass
     except Exception:
         logging.exception("Viewer disconnected")
     finally:
+        if preview:
+            for cam in cams:
+                cam.preview -= 1
         await ws.close()
     return ws
 
@@ -219,14 +272,16 @@ async def lifecycle(app):
     await asyncio.to_thread(detector, bytes(detector.frame_bytes))
     logging.info("YOLO26n ready after %.1fs", time.monotonic()-started)
     for i in range(1,4):
-        cams.append(Camera(i,detector,not PUBLIC))
+        cams.append(Camera(i,detector,0))
         cams[-1].start()
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as client:
-        task = asyncio.create_task(publish()) if PUBLIC else None
+        if PUBLIC:
+            publications.extend(Publication(cam) for cam in cams)
+        tasks = [asyncio.create_task(pub.run()) for pub in publications]
         yield
-        if task:
+        for task in tasks:
             task.cancel()
-            await asyncio.gather(task,return_exceptions=True)
+        await asyncio.gather(*tasks,return_exceptions=True)
 
 
 async def index(request):
