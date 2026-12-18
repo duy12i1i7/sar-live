@@ -2,7 +2,7 @@ name: Browser WebRTC
 on:
   workflow_dispatch:
   push:
-    paths: ['.github/workflows/viewer.yml', 'test_viewer.py', 'test_rtc.py', 'media.py', 'server.py', 'dashboard/**']
+    paths: ['.github/workflows/viewer.yml', 'test_viewer.py', 'test_rtc.py', 'requirements.txt', 'media.py', 'server.py', 'dashboard/**']
 permissions:
   contents: read
 jobs:

@@ -56,6 +56,8 @@ async def publish():
             await pc.setRemoteDescription(RTCSessionDescription(**reply["sessionDescription"]))
             async with asyncio.timeout(20):
                 while pc.connectionState!="connected":
+                    if pc.connectionState in ("failed","closed"):
+                        raise ConnectionError("WebRTC handshake failed")
                     await asyncio.sleep(.2)
             publisher = session
             logging.info("Cloudflare SFU connected")

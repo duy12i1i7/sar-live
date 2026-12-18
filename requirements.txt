@@ -4,3 +4,5 @@ av==16.1.0
 numpy==2.2.6
 opencv-python-headless==4.12.0.88
 onnxruntime-gpu==1.23.2
+pyee==13.0.1
+cryptography==50.0.0
