@@ -30,5 +30,6 @@ jobs:
           npm --prefix dashboard ci
           curl -fsS --retry-all-errors --retry 5 http://127.0.0.1:8080/
           CHROME=$(which google-chrome) npm --prefix dashboard test
+          docker exec -i sar python - < test_rtc.py
       - if: always()
         run: docker logs sar || true

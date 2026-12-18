@@ -1,0 +1,45 @@
+"""Offline WebRTC smoke test. No Cloudflare credentials or video uploads."""
+import asyncio
+import os
+import aiortc
+import server
+
+async def check():
+    import aioice.ice
+    aioice.ice.get_host_addresses = lambda **kw: ["127.0.0.1"]
+    os.environ["ENCODER"]="cpu"
+    config = aiortc.RTCConfiguration(iceServers=[],bundlePolicy=aiortc.RTCBundlePolicy.MAX_BUNDLE)
+    peer = aiortc.RTCPeerConnection(config)
+    server.RTCPeerConnection = lambda _: aiortc.RTCPeerConnection(config)
+    server.cams = [server.Camera(i,None,False) for i in range(1,4)]
+    for i,cam in enumerate(server.cams):
+        cam.empty[:] = (i+1)*50
+
+    async def local_api(path,payload=None):
+        if path=="new":
+            return {"sessionId":"local"}
+        assert path=="local/tracks/new"
+        await peer.setRemoteDescription(aiortc.RTCSessionDescription(**payload['sessionDescription']))
+        await peer.setLocalDescription(await peer.createAnswer())
+        return dict(tracks=payload['tracks'],sessionDescription=vars(peer.localDescription))
+
+    server.api=local_api
+    task=asyncio.create_task(server.publish())
+    try:
+        async with asyncio.timeout(20):
+            while not server.publisher:
+                await asyncio.sleep(.1)
+            for step in range(2):
+                frames=await asyncio.gather(*(t.receiver.track.recv() for t in peer.getTransceivers()))
+                assert len(frames)==3
+                assert all(abs(f.to_ndarray(format="bgr24").mean()-(i+1)*50)<8 for i,f in enumerate(frames))
+            await asyncio.sleep(6.3)
+            assert server.publisher=="local"
+            print("PASS three H.264 WebRTC tracks")
+    finally:
+        task.cancel()
+        await asyncio.gather(task,return_exceptions=True)
+        await peer.close()
+
+if __name__=="__main__":
+    asyncio.run(check())

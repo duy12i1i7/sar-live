@@ -7,7 +7,7 @@ import numpy as np
 
 
 class Detector:
-    """YOLO26n end-to-end. The player supplies a letterboxed RGBA canvas."""
+    """YOLO26n end-to-end on server-side letterboxed RGBA frames."""
     side = 512
     frame_bytes = side * side * 4
 
