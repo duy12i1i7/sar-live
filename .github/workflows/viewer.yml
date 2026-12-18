@@ -1,0 +1,37 @@
+name: Browser WebRTC
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/viewer.yml', 'test_viewer.py', 'media.py', 'server.py', 'dashboard/**']
+permissions:
+  contents: read
+jobs:
+  viewer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare local-only SFU test
+        run: |
+          sed 's/onnxruntime-gpu/onnxruntime/' requirements.txt > cpu.txt
+          pip install -r cpu.txt imageio-ffmpeg
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/duy12i1i7/sar-windows/8f86e7e338d5962cb6b5276c2854d2fc6971d521/yolo26n.onnx -o yolo26n.onnx
+          echo '1561cd57674e2f956e42f68944423903a3aaf456d94370e6e7a0de069354647f  yolo26n.onnx' | sha256sum -c -
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/ultralytics/ultralytics/main/ultralytics/assets/bus.jpg -o bus.jpg
+          ffmpeg=$(python -c 'import imageio_ffmpeg;print(imageio_ffmpeg.get_ffmpeg_exe())')
+          "$ffmpeg" -loglevel error -loop 1 -framerate 8 -i bus.jpg -t 2 -vf scale=540:720 -c:v libx264 -pix_fmt yuv420p -preset ultrafast videos/1.mp4
+          cp videos/1.mp4 videos/2.mp4
+          cp videos/1.mp4 videos/3.mp4
+          npm --prefix dashboard ci
+          npm --prefix dashboard run build
+      - name: Subscribe in Chrome using local signaling
+        run: |
+          export CHROME=$(which google-chrome) PUBLIC=1 ENCODER=cpu DEVICE=cpu VIEW_PASSWORD=$(openssl rand -hex 16) FPS=10
+          python -u test_viewer.py &
+          pid=$!
+          trap 'kill $pid' EXIT
+          sleep 4
+          npm --prefix dashboard test
