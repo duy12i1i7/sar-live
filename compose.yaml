@@ -8,6 +8,8 @@ services:
     environment:
       SFU_APP_ID: ${SFU_APP_ID:-}
       SFU_SECRET: ${SFU_SECRET:-}
+      TURN_KEY_ID: ${TURN_KEY_ID:-}
+      TURN_KEY_API_TOKEN: ${TURN_KEY_API_TOKEN:-}
       VIEW_PASSWORD: ${VIEW_PASSWORD:-}
       PUBLIC: ${PUBLIC:-0}
       ENCODER: ${ENCODER:-auto}

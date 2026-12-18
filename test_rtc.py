@@ -4,7 +4,29 @@ import os
 import aiortc
 import server
 
+async def check_turn():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from aiortc.rtcicetransport import connection_kwargs
+    response = MagicMock()
+    response.json = AsyncMock(return_value={"iceServers":[
+        {"urls":["stun:stun.cloudflare.com:3478"]},
+        {"urls":["turn:turn.cloudflare.com:3478?transport=udp",
+                 "turns:turn.cloudflare.com:443?transport=tcp"],
+         "username":"short-lived","credential":"temporary"}]})
+    http = MagicMock()
+    http.post.return_value.__aenter__.return_value = response
+    with patch.dict(os.environ, TURN_KEY_ID="test", TURN_KEY_API_TOKEN="dummy"), patch.object(server,"client",http,create=True):
+        options = connection_kwargs(await server.publisher_ice())
+        assert options["turn_server"] == ("turn.cloudflare.com",443)
+        assert options["turn_ssl"] and options["turn_transport"]=="tcp"
+        assert options["turn_password"]=="temporary"
+        response.raise_for_status.side_effect = ValueError("mock failure")
+        assert len(await server.publisher_ice())==1
+        print("PASS mocked TURN TLS configuration and direct fallback")
+
+
 async def check():
+    await check_turn()
     import logging
     logging.getLogger("aioice").setLevel(logging.INFO)
     import aioice.ice

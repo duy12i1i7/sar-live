@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import secrets
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -34,11 +35,45 @@ async def api(path, payload=None, method='POST'):
         return data
 
 
+async def publisher_ice():
+    """Keep all TURN credentials on the publisher. Never send them to viewers."""
+    servers = [RTCIceServer("stun:stun.cloudflare.com:3478")]
+    key, token = os.getenv("TURN_KEY_ID"), os.getenv("TURN_KEY_API_TOKEN")
+    if not key and not token:
+        return servers
+    if not key or not token:
+        logging.warning("Incomplete TURN credentials, trying direct WebRTC")
+        return servers
+    try:
+        url = f"https://rtc.live.cloudflare.com/v1/turn/keys/{key}/credentials/generate-ice-servers"
+        async with client.post(url, headers={"Authorization":"Bearer "+token},
+                               json={"ttl":86400}, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+            resp.raise_for_status()
+            data = await resp.json()
+        endpoint = "turns:turn.cloudflare.com:443?transport=tcp"
+        relay = next(item for item in data["iceServers"] if endpoint in item["urls"])
+        servers.append(RTCIceServer(endpoint, username=relay["username"], credential=relay["credential"]))
+        logging.info("TURN TLS 443 credentials ready")
+    except Exception as exc:
+        logging.warning("TURN credentials unavailable (%s, status=%s), trying direct WebRTC",
+                        type(exc).__name__, getattr(exc, "status", "unknown"))
+    return servers
+
+
+def transport_status(pc):
+    dtls = pc.getTransceivers()[0].sender.transport
+    ice = dtls.transport
+    local = sorted({c.type for c in ice.iceGatherer.getLocalCandidates()})
+    remote = sorted({c.protocol for c in ice.getRemoteCandidates()})
+    return (f"peer={pc.connectionState} ICE={ice.state} DTLS={dtls.state} "
+            f"local={local} remote={remote}")
+
+
 async def publish():
     global publisher
     while True:
         pc = RTCPeerConnection(RTCConfiguration(
-            iceServers=[RTCIceServer("stun:stun.cloudflare.com:3478")],
+            iceServers=await publisher_ice(),
             bundlePolicy=RTCBundlePolicy.MAX_BUNDLE))
         try:
             codecs = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType=="video/H264"]
@@ -54,7 +89,8 @@ async def publish():
             if len(reply["tracks"])!=3:
                 raise RuntimeError("Incomplete publication")
             await pc.setRemoteDescription(RTCSessionDescription(**reply["sessionDescription"]))
-            async with asyncio.timeout(20):
+            logging.info("SFU answer received %s", transport_status(pc))
+            async with asyncio.timeout(30):
                 while pc.connectionState!="connected":
                     if pc.connectionState in ("failed","closed"):
                         raise ConnectionError("WebRTC handshake failed")
@@ -69,6 +105,9 @@ async def publish():
                 if len(counts)!=3 or (previous and any(a==b for a,b in zip(counts,previous))):
                     raise RuntimeError("Stalled video sender")
                 previous = counts
+        except (TimeoutError, ConnectionError) as exc:
+            status = transport_status(pc) if pc.getTransceivers() else "initializing"
+            logging.error("SFU %s %s", type(exc).__name__, status)
         except Exception:
             logging.exception("SFU connection failed")
         finally:
@@ -140,7 +179,10 @@ async def lifecycle(app):
     if PUBLIC and (not os.getenv("SFU_APP_ID") or not os.getenv("SFU_SECRET") or len(PASSWORD)<16 or not PASSWORD.isascii()):
         raise RuntimeError("Set SFU_APP_ID, SFU_SECRET and VIEW_PASSWORD (16+ ASCII characters)")
     detector = Detector()
-    logging.info("YOLO26n %s", detector.device)
+    logging.info("YOLO26n %s warming up", detector.device)
+    started = time.monotonic()
+    await asyncio.to_thread(detector, bytes(detector.frame_bytes))
+    logging.info("YOLO26n ready after %.1fs", time.monotonic()-started)
     for i in range(1,4):
         cams.append(Camera(i,detector,not PUBLIC))
         cams[-1].start()

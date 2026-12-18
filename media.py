@@ -49,12 +49,14 @@ class Camera:
         self.last_log = 0
         self.signature = None
         self.try_gpu = False
+        self.first_output = False
 
     def play_once(self):
         stat = self.path.stat()
         signature = (stat.st_size, stat.st_mtime_ns)
         if signature != self.signature:
             self.signature = signature
+            self.first_output = False
             self.last_log = 0
             self.try_gpu = (os.getenv("DECODER","auto") != "cpu" and
                             os.getenv("DEVICE","cuda") == "cuda")
@@ -99,12 +101,16 @@ class Camera:
                 image, objects = annotate(frame, self.detector)
                 jpeg = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY,75])[1].tobytes() if self.preview else None
                 self.latest = (image, objects, jpeg, True)
+                if not self.first_output:
+                    self.first_output = True
+                    self.last_log = time.monotonic()
+                    logging.info("%s first frame processed after %.2fs", self.name, self.last_log-start)
                 self.frames += 1
                 due = max(due+1/FPS, elapsed)
                 now = time.monotonic()
                 if now-self.last_log >= 15:
-                    logging.info("%s %.1f processed fps, loops=%d", self.name,
-                                 self.frames/(now-self.last_log), self.loops)
+                    logging.info("%s %.2f processed fps, frames=%d, period=%.1fs, loops=%d", self.name,
+                                 self.frames/(now-self.last_log), self.frames, now-self.last_log, self.loops)
                     self.last_log, self.frames = now, 0
             if start is None:
                 raise ValueError("No decodable frames")
